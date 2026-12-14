@@ -1,0 +1,395 @@
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <windows.h>
+#include <conio.h>
+#include <time.h>
+#include <math.h>
+
+#define W 90
+#define H 23
+#define GROUND 17
+#define MAX_OBS 5
+
+typedef struct {
+    float x;
+    int type;
+    int active;
+} Obstacle;
+
+char screen[H][W + 1];
+
+HANDLE console;
+COORD origin = { 0, 0 };
+
+void hideCursor(void)
+{
+    CONSOLE_CURSOR_INFO info;
+    info.dwSize = 1;
+    info.bVisible = FALSE;
+    SetConsoleCursorInfo(console, &info);
+}
+
+void clearScreenBuffer(void)
+{
+    int y, x;
+
+    for (y = 0; y < H; y++) {
+        for (x = 0; x < W; x++)
+            screen[y][x] = ' ';
+
+        screen[y][W] = '\0';
+    }
+}
+
+void put(int x, int y, char c)
+{
+    if (x >= 0 && x < W && y >= 0 && y < H)
+        screen[y][x] = c;
+}
+
+void drawText(int x, int y, const char* text)
+{
+    while (*text && x < W) {
+        put(x++, y, *text++);
+    }
+}
+
+void render(void)
+{
+    DWORD written;
+
+    SetConsoleCursorPosition(console, origin);
+
+    for (int y = 0; y < H; y++) {
+        WriteConsoleA(console, screen[y], W, &written, NULL);
+        WriteConsoleA(console, "\n", 1, &written, NULL);
+    }
+}
+
+void drawDino(int y, int frame)
+{
+    // Голова и тело
+    const char* dino1[] = {
+        "  ___",
+        " / o )",
+        "|  __|",
+        "|_|"
+    };
+
+    const char* dino2[] = {
+        "  ___",
+        " / o )",
+        "|  __|",
+        "  |_|"
+    };
+
+    const char** sprite = frame ? dino1 : dino2;
+
+    for (int i = 0; i < 4; i++)
+        drawText(5, y + i, sprite[i]);
+}
+
+void drawCactus(int x, int type)
+{
+    if (type == 1) {
+        put(x, GROUND - 2, '|');
+        put(x, GROUND - 1, '|');
+        put(x - 1, GROUND - 1, '_');
+        put(x + 1, GROUND - 1, '_');
+        put(x, GROUND, '|');
+    }
+    else {
+        put(x, GROUND - 3, '|');
+        put(x, GROUND - 2, '|');
+        put(x - 1, GROUND - 2, '_');
+        put(x + 1, GROUND - 2, '_');
+        put(x, GROUND - 1, '|');
+        put(x, GROUND, '|');
+    }
+}
+
+void drawBird(int x, int y, int frame)
+{
+    if (frame) {
+        drawText(x, y, "\\_/\\");
+    }
+    else {
+        drawText(x, y, "/\\_/");
+    }
+}
+
+void drawClouds(int offset)
+{
+    drawText(15 - offset % 20, 3, "  .--.  ");
+    drawText(45 - offset % 30, 5, " .--. ");
+    drawText(70 - offset % 25, 2, "  .--. ");
+}
+
+int collision(int dinoY, Obstacle obs)
+{
+    if (!obs.active)
+        return 0;
+
+    int x = (int)obs.x;
+
+    // Столкновение с кактусом
+    if (obs.type == 1 || obs.type == 2) {
+        int height = obs.type == 1 ? 3 : 4;
+
+        return x >= 7 && x <= 10 &&
+            dinoY + 3 >= GROUND - height;
+    }
+
+    // Столкновение с птицей
+    if (obs.type == 3) {
+        int birdY = GROUND - 4;
+
+        return x >= 5 && x <= 10 &&
+            dinoY + 2 >= birdY &&
+            dinoY <= birdY;
+    }
+
+    return 0;
+}
+
+void drawScene(
+    int dinoY,
+    int frame,
+    Obstacle obs[],
+    int score,
+    int best,
+    int night,
+    int cloudOffset)
+{
+    char info[100];
+
+    clearScreenBuffer();
+
+    // Небо
+    drawClouds(cloudOffset);
+
+    // Звёзды ночью
+    if (night) {
+        for (int i = 0; i < 12; i++) {
+            int x = (i * 17 + 11) % W;
+            int y = (i * 7 + 1) % 10;
+            put(x, y, '.');
+        }
+    }
+
+    // Земля
+    for (int x = 0; x < W; x++)
+        put(x, GROUND + 1, '_');
+
+    // Динозавр
+    drawDino(dinoY, frame);
+
+    // Препятствия
+    for (int i = 0; i < MAX_OBS; i++) {
+        if (!obs[i].active)
+            continue;
+
+        int x = (int)obs[i].x;
+
+        if (obs[i].type == 3)
+            drawBird(x, GROUND - 4, frame);
+        else
+            drawCactus(x, obs[i].type);
+    }
+
+    sprintf(info, "DINO RUN    SCORE: %d    BEST: %d",
+        score, best);
+
+    drawText(2, 0, info);
+    drawText(2, H - 2, "SPACE - JUMP    P - PAUSE    Q - EXIT");
+
+    if (night)
+        drawText(73, 0, "NIGHT");
+    else
+        drawText(73, 0, "DAY");
+
+    render();
+}
+
+int main(void)
+{
+    console = GetStdHandle(STD_OUTPUT_HANDLE);
+
+    hideCursor();
+
+    // Размер окна консоли
+    SMALL_RECT window = { 0, 0, W - 1, H - 1 };
+    COORD size = { W, H };
+
+    SetConsoleScreenBufferSize(console, size);
+    SetConsoleWindowInfo(console, TRUE, &window);
+
+    srand((unsigned int)time(NULL));
+
+    int best = 0;
+
+    while (1) {
+        int dinoY = GROUND - 3;
+        float velocity = 0;
+
+        int jumping = 0;
+        int score = 0;
+        int frame = 0;
+        int night = 0;
+        int paused = 0;
+        int gameOver = 0;
+        int cloudOffset = 0;
+
+        float speed = 0.65f;
+        int spawnTimer = 0;
+
+        Obstacle obs[MAX_OBS] = { 0 };
+
+        // Стартовое меню
+        clearScreenBuffer();
+        drawText(28, 6, "GOOGLE DINO - PLUS");
+        drawText(27, 9, "PRESS SPACE TO START");
+        drawText(29, 12, "SPACE - JUMP");
+        drawText(29, 14, "Q - EXIT");
+        render();
+
+        while (1) {
+            if (_kbhit()) {
+                int key = _getch();
+
+                if (key == 'q' || key == 'Q')
+                    return 0;
+
+                if (key == ' ')
+                    break;
+            }
+
+            Sleep(20);
+        }
+
+        // Игровой цикл
+        while (!gameOver) {
+            if (_kbhit()) {
+                int key = _getch();
+
+                if (key == 'q' || key == 'Q')
+                    return 0;
+
+                if (key == 'p' || key == 'P')
+                    paused = !paused;
+
+                if (key == ' ' && !jumping) {
+                    velocity = -2.7f;
+                    jumping = 1;
+                }
+            }
+
+            if (paused) {
+                clearScreenBuffer();
+                drawText(38, 9, "PAUSED");
+                drawText(28, 12, "PRESS P TO CONTINUE");
+                render();
+                Sleep(30);
+                continue;
+            }
+
+            // Физика прыжка
+            if (jumping) {
+                dinoY += (int)velocity;
+                velocity += 0.35f;
+
+                if (dinoY >= GROUND - 3) {
+                    dinoY = GROUND - 3;
+                    jumping = 0;
+                    velocity = 0;
+                }
+            }
+
+            // Создание препятствий
+            spawnTimer--;
+
+            if (spawnTimer <= 0) {
+                for (int i = 0; i < MAX_OBS; i++) {
+                    if (!obs[i].active) {
+                        obs[i].active = 1;
+                        obs[i].x = W - 1;
+
+                        int r = rand() % 3;
+                        obs[i].type = r + 1;
+
+                        spawnTimer = 45 + rand() % 45;
+                        break;
+                    }
+                }
+            }
+
+            // Движение препятствий
+            for (int i = 0; i < MAX_OBS; i++) {
+                if (!obs[i].active)
+                    continue;
+
+                obs[i].x -= speed;
+
+                if (obs[i].x < -5)
+                    obs[i].active = 0;
+
+                if (collision(dinoY, obs[i]))
+                    gameOver = 1;
+            }
+
+            // Счёт и скорость
+            score++;
+
+            if (score > best)
+                best = score;
+
+            if (score % 500 == 0 && speed < 2.5f)
+                speed += 0.15f;
+
+            // Смена дня и ночи
+            night = (score / 1000) % 2;
+
+            // Анимация
+            frame = (frame + 1) % 2;
+            cloudOffset++;
+
+            drawScene(
+                dinoY,
+                frame,
+                obs,
+                score,
+                best,
+                night,
+                cloudOffset
+            );
+
+            Sleep(30);
+        }
+
+        // Проигрыш
+        clearScreenBuffer();
+        drawText(37, 7, "GAME OVER");
+        drawText(33, 10, "YOUR SCORE:");
+        
+        char result[50];
+        sprintf(result, "%d", score);
+        drawText(43, 10, result);
+
+        drawText(32, 13, "R - RESTART");
+        drawText(32, 15, "Q - EXIT");
+        render();
+
+        while (1) {
+            int key = _getch();
+
+            if (key == 'r' || key == 'R')
+                break;
+
+            if (key == 'q' || key == 'Q')
+                return 0;
+        }
+    }
+
+    return 0;
+}
